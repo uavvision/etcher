@@ -1,0 +1,51 @@
+name: Build Windows (unsigned)
+# Builds the Squirrel installer (Setup.exe) and a portable zip on a Windows
+# runner: the etcher-util sidecar bundles native addons (drivelist, usb,
+# lzma-native, ...) that must be compiled on the target OS. Not code-signed
+# (no NODE_ENV=production), so Windows SmartScreen will warn on first run.
+on:
+  workflow_dispatch:
+  push:
+    branches: [flash-sequentially]
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Cache pkg base binaries
+        uses: actions/cache@v4
+        with:
+          path: ~/.pkg-cache
+          key: pkg-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package.json') }}
+          restore-keys: pkg-cache-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          # as upstream's test action: parallel scripts fetching the same Node headers fail on Windows
+          export npm_config_foreground_scripts=true
+          npm ci
+          # the shrinkwrap may come from Linux/macOS; make sure the Windows-only package is there
+          npm i -D winusb-driver-generator
+
+      - name: Make Setup.exe and zip
+        shell: bash
+        run: |
+          export npm_config_foreground_scripts=true
+          npx electron-forge make --targets @electron-forge/maker-squirrel,@electron-forge/maker-zip
+          mkdir -p dist
+          find ./out/make -type f \( -iname "*Setup.exe" -o -iname "*.zip" \) -exec cp '{}' dist/ \;
+          cd dist && sha256sum * > SHA256SUMS.Windows.x64.txt && ls -la
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: balenaEtcher-windows-x64-${{ github.sha }}
+          path: dist
+          if-no-files-found: error
