@@ -15,6 +15,8 @@
 import WebSocket from 'ws'; // (no types for wrapper, this is expected)
 import { spawn, exec } from 'child_process';
 import * as os from 'os';
+import * as fs from 'fs';
+import * as path from 'path';
 import * as packageJSON from '../../../../package.json';
 import * as permissions from '../../../shared/permissions';
 import * as errors from '../../../shared/errors';
@@ -23,23 +25,40 @@ const THREADS_PER_CPU = 16;
 const connectionRetryDelay = 1000;
 const connectionRetryAttempts = 10;
 
+// Path of the etcher-util copy made for this session (AppImage only)
+let appImageUtilCopy: Promise<string> | undefined;
+
+/**
+ * @summary Copy etcher-util out of the AppImage's FUSE mount
+ * @description Files in the mount can only be read by the user that mounted
+ * the AppImage, so root (the elevated writer) cannot run etcher-util from
+ * there. etcher-util is a self-contained pkg binary, so a copy in a private
+ * temp directory runs both as the user and as root.
+ */
+async function copyUtilOutOfAppImage(utilPath: string): Promise<string> {
+	const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'etcher-util-'));
+	const copy = path.join(dir, path.basename(utilPath));
+	await fs.promises.copyFile(utilPath, copy);
+	await fs.promises.chmod(copy, 0o755);
+	process.once('exit', () => {
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+	return copy;
+}
+
 async function writerArgv(): Promise<string[]> {
-	let entryPoint = await window.etcher.getEtcherUtilPath();
-	// AppImages run over FUSE, so the files inside the mount point
-	// can only be accessed by the user that mounted the AppImage.
-	// This means we can't re-spawn Etcher as root from the same
-	// mount-point, and as a workaround, we re-mount the original
-	// AppImage as root.
+	const entryPoint = await window.etcher.getEtcherUtilPath();
 	if (os.platform() === 'linux' && process.env.APPIMAGE && process.env.APPDIR) {
-		entryPoint = entryPoint.replace(process.env.APPDIR, '');
-		return [
-			process.env.APPIMAGE,
-			'-e',
-			`require(\`\${process.env.APPDIR}${entryPoint}\`)`,
-		];
-	} else {
-		return [entryPoint];
+		if (appImageUtilCopy === undefined) {
+			appImageUtilCopy = copyUtilOutOfAppImage(entryPoint);
+			// let a failed copy be retried on the next spawn
+			appImageUtilCopy.catch(() => {
+				appImageUtilCopy = undefined;
+			});
+		}
+		return [await appImageUtilCopy];
 	}
+	return [entryPoint];
 }
 
 async function spawnChild(
