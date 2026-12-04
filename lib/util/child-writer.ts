@@ -74,6 +74,7 @@ async function write(options: WriteOptions) {
 	emitLog(`Devices: ${destinations.join(', ')}`);
 	emitLog(`Auto blockmapping: ${options.autoBlockmapping}`);
 	emitLog(`Decompress first: ${options.decompressFirst}`);
+	emitLog(`Flash sequentially: ${!!options.flashSequentially}`);
 	const dests = options.destinations.map((destination) => {
 		return new BlockDevice({
 			drive: destination,
@@ -83,52 +84,111 @@ async function write(options: WriteOptions) {
 		});
 	});
 	const { SourceType } = options;
-	try {
-		let source;
+	// A fresh source for every flash pass: a sequential run opens it once per drive
+	const makeSource = (): SourceDestination => {
 		if (options.image.drive) {
-			source = new BlockDevice({
+			return new BlockDevice({
 				drive: options.image.drive,
 				direct: !options.autoBlockmapping,
 			});
-		} else {
-			if (SourceType === File.name) {
-				source = new File({
-					path: imagePath,
-				});
-			} else {
-				const decodedImagePath = decodeURIComponent(imagePath);
-				if (isJson(decodedImagePath)) {
-					const imagePathObject = JSON.parse(decodedImagePath);
-					source = new Http({
-						url: imagePathObject.url,
-						avoidRandomAccess: true,
-						axiosInstance: axios.create(omit(imagePathObject, ['url'])),
-						auth: options.image.auth,
-					});
-				} else {
-					source = new Http({
-						url: imagePath,
-						avoidRandomAccess: true,
-						auth: options.image.auth,
-					});
-				}
-			}
 		}
-
-		const results = await writeAndValidate({
-			source,
-			destinations: dests,
-			verify: true,
-			autoBlockmapping: options.autoBlockmapping,
-			decompressFirst: options.decompressFirst,
-			onProgress,
-			onFail,
+		if (SourceType === File.name) {
+			return new File({
+				path: imagePath,
+			});
+		}
+		const decodedImagePath = decodeURIComponent(imagePath);
+		if (isJson(decodedImagePath)) {
+			const imagePathObject = JSON.parse(decodedImagePath);
+			return new Http({
+				url: imagePathObject.url,
+				avoidRandomAccess: true,
+				axiosInstance: axios.create(omit(imagePathObject, ['url'])),
+				auth: options.image.auth,
+			});
+		}
+		return new Http({
+			url: imagePath,
+			avoidRandomAccess: true,
+			auth: options.image.auth,
 		});
-
-		return results;
+	};
+	const writeOptions = {
+		verify: true,
+		autoBlockmapping: options.autoBlockmapping,
+		decompressFirst: options.decompressFirst,
+		onFail,
+	};
+	try {
+		if (options.flashSequentially && dests.length > 1) {
+			return await writeSequentially({
+				...writeOptions,
+				makeSource,
+				destinations: dests,
+				onProgress,
+			});
+		}
+		return await writeAndValidate({
+			...writeOptions,
+			source: makeSource(),
+			destinations: dests,
+			onProgress,
+		});
 	} catch (error: any) {
 		return { errors: [error] };
 	}
+}
+
+/**
+ * @summary writes the source to the destinations one drive at a time
+ * @description For several drives behind one USB hub: each drive gets the
+ * hub's full bandwidth and power in turn. A drive that fails does not stop
+ * the drives after it. Progress is that of the drive being written, with
+ * `active` and `failed` counted over the whole run.
+ */
+async function writeSequentially({
+	makeSource,
+	destinations,
+	onProgress,
+	...rest
+}: {
+	makeSource: () => SourceDestination;
+	destinations: BlockDevice[];
+	verify: boolean;
+	autoBlockmapping: boolean;
+	decompressFirst: boolean;
+	onProgress: OnProgressFunction;
+	onFail: OnFailFunction;
+}): Promise<WriteResult> {
+	const total: WriteResult = {
+		bytesWritten: 0,
+		devices: { failed: 0, successful: 0 },
+		errors: [],
+	};
+	for (const [index, destination] of destinations.entries()) {
+		emitLog(
+			`Sequential flash: drive ${index + 1} of ${destinations.length} (${destination.device})`,
+		);
+		const remaining = destinations.length - index - 1;
+		const failedBefore = total.devices!.failed;
+		const result = await writeAndValidate({
+			...rest,
+			source: makeSource(),
+			destinations: [destination],
+			onProgress: (state: MultiDestinationProgress) =>
+				onProgress({
+					...state,
+					active: state.active + remaining,
+					failed: state.failed + failedBefore,
+				}),
+		});
+		total.bytesWritten! += result.bytesWritten ?? 0;
+		total.devices!.failed += result.devices?.failed ?? 0;
+		total.devices!.successful += result.devices?.successful ?? 0;
+		total.errors.push(...result.errors);
+		total.sourceMetadata ??= result.sourceMetadata;
+	}
+	return total;
 }
 
 /** @summary clean up tmp files */

@@ -41,6 +41,10 @@ async function getSettingsList(): Promise<Setting[]> {
 			name: 'autoBlockmapping',
 			label: i18next.t('settings.trimExtPartitions'),
 		},
+		{
+			name: 'flashSequentially',
+			label: i18next.t('settings.flashSequentially'),
+		},
 	];
 	if (['appimage', 'nsis', 'dmg'].includes(packageType)) {
 		list.push({

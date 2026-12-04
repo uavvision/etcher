@@ -28,6 +28,8 @@ interface WriteOptions {
 	destinations: DrivelistDrive[];
 	autoBlockmapping: boolean;
 	decompressFirst: boolean;
+	// Write the drives one at a time instead of all at once
+	flashSequentially?: boolean;
 	SourceType: string;
 	httpRequest?: any;
 }

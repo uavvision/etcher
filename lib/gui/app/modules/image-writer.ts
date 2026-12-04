@@ -43,7 +43,8 @@ async function performWrite(
 	drives: DrivelistDrive[],
 	onProgress: sdk.multiWrite.OnProgressFunction,
 ): Promise<{ cancelled?: boolean }> {
-	const { autoBlockmapping, decompressFirst } = await settings.getAll();
+	const { autoBlockmapping, decompressFirst, flashSequentially } =
+		await settings.getAll();
 
 	// Spawn the child process with privileges and wait for the connection to be made
 	const { emit, registerHandler } = await spawnChildAndConnect({
@@ -126,6 +127,7 @@ async function performWrite(
 			SourceType: image.SourceType,
 			autoBlockmapping,
 			decompressFirst,
+			flashSequentially,
 		};
 		console.log('params', parameters);
 		emit('write', parameters);

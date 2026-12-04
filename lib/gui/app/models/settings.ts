@@ -80,6 +80,7 @@ const DEFAULT_SETTINGS: _.Dictionary<any> = {
 	desktopNotifications: true,
 	autoBlockmapping: true,
 	decompressFirst: true,
+	flashSequentially: false,
 };
 
 const settings = _.cloneDeep(DEFAULT_SETTINGS);
