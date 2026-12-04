@@ -17,6 +17,7 @@ import { spawn, exec } from 'child_process';
 import * as os from 'os';
 import * as fs from 'fs';
 import * as path from 'path';
+import * as stream from 'stream';
 import * as packageJSON from '../../../../package.json';
 import * as permissions from '../../../shared/permissions';
 import * as errors from '../../../shared/errors';
@@ -28,35 +29,61 @@ const connectionRetryAttempts = 10;
 // Path of the etcher-util copy made for this session (AppImage only)
 let appImageUtilCopy: Promise<string> | undefined;
 
+function inAppImage(): boolean {
+	return (
+		os.platform() === 'linux' &&
+		process.env.APPIMAGE !== undefined &&
+		process.env.APPDIR !== undefined
+	);
+}
+
 /**
- * @summary Copy etcher-util out of the AppImage's FUSE mount
+ * @summary Copy etcher-util out of the AppImage's FUSE mount, once per session
  * @description Files in the mount can only be read by the user that mounted
  * the AppImage, so root (the elevated writer) cannot run etcher-util from
  * there. etcher-util is a self-contained pkg binary, so a copy in a private
- * temp directory runs both as the user and as root.
+ * temp directory runs as root. It is copied in the background when the app
+ * starts, so it is ready before the user flashes.
  */
-async function copyUtilOutOfAppImage(utilPath: string): Promise<string> {
-	const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'etcher-util-'));
-	const copy = path.join(dir, path.basename(utilPath));
-	await fs.promises.copyFile(utilPath, copy);
-	await fs.promises.chmod(copy, 0o755);
-	process.once('exit', () => {
-		fs.rmSync(dir, { recursive: true, force: true });
-	});
-	return copy;
+function appImageUtilPath(utilPath: string): Promise<string> {
+	if (appImageUtilCopy === undefined) {
+		appImageUtilCopy = (async () => {
+			const dir = await fs.promises.mkdtemp(
+				path.join(os.tmpdir(), 'etcher-util-'),
+			);
+			process.once('exit', () => {
+				fs.rmSync(dir, { recursive: true, force: true });
+			});
+			const copy = path.join(dir, path.basename(utilPath));
+			// not fs.copyFile: from the AppImage's FUSE mount it took ~30 s for
+			// this binary; streaming with large reads takes under a second
+			await stream.promises.pipeline(
+				fs.createReadStream(utilPath, { highWaterMark: 4 * 1024 * 1024 }),
+				fs.createWriteStream(copy, { mode: 0o755 }),
+			);
+			return copy;
+		})();
+		// let a failed copy be retried on the next spawn
+		appImageUtilCopy.catch(() => {
+			appImageUtilCopy = undefined;
+		});
+	}
+	return appImageUtilCopy;
 }
 
-async function writerArgv(): Promise<string[]> {
+async function writerArgv(withPrivileges: boolean): Promise<string[]> {
 	const entryPoint = await window.etcher.getEtcherUtilPath();
-	if (os.platform() === 'linux' && process.env.APPIMAGE && process.env.APPDIR) {
-		if (appImageUtilCopy === undefined) {
-			appImageUtilCopy = copyUtilOutOfAppImage(entryPoint);
-			// let a failed copy be retried on the next spawn
-			appImageUtilCopy.catch(() => {
-				appImageUtilCopy = undefined;
-			});
+	if (inAppImage()) {
+		if (withPrivileges) {
+			return [await appImageUtilPath(entryPoint)];
 		}
-		return [await appImageUtilCopy];
+		// the user that mounted the AppImage can run etcher-util in place;
+		// meanwhile prepare the copy the privileged writer will need
+		setTimeout(() => {
+			appImageUtilPath(entryPoint).catch((error) => {
+				console.error('Copying etcher-util out of the AppImage failed', error);
+			});
+		}, 0);
 	}
 	return [entryPoint];
 }
@@ -67,7 +94,7 @@ async function spawnChild(
 	etcherServerAddress: string,
 	etcherServerPort: string,
 ) {
-	const argv = await writerArgv();
+	const argv = await writerArgv(withPrivileges);
 	const env: any = {
 		ETCHER_SERVER_ADDRESS: etcherServerAddress,
 		ETCHER_SERVER_ID: etcherServerId,
