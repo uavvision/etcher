@@ -29,6 +29,8 @@ import {
 import { totalmem } from 'os';
 
 import { cleanupTmpFiles } from 'etcher-sdk/build/tmp';
+import { clean as diskpartClean } from 'etcher-sdk/build/diskpart';
+import { getUnmountDisk } from 'etcher-sdk/build/lazy';
 
 import type { SourceDestination } from 'etcher-sdk/build/source-destination';
 import { File, Http, BlockDevice } from 'etcher-sdk/build/source-destination';
@@ -76,12 +78,22 @@ async function write(options: WriteOptions) {
 	emitLog(`Decompress first: ${options.decompressFirst}`);
 	emitLog(`Flash sequentially: ${!!options.flashSequentially}`);
 	emitLog(`Validate write on success: ${options.validateWriteOnSuccess ?? true}`);
+	const sequential = Boolean(
+		options.flashSequentially && options.destinations.length > 1,
+	);
 	const dests = options.destinations.map((destination) => {
 		return new BlockDevice({
 			drive: destination,
-			unmountOnSuccess: true,
+			// In sequential mode, defer unmounting until all drives finish:
+			// on Windows, ejecting drive 1 mid-run (especially on a multi-slot
+			// card reader or USB hub) can detach or renumber later drives before
+			// they are flashed.
+			unmountOnSuccess: !sequential,
 			write: true,
 			direct: true,
+			// On Windows in sequential mode, writeSequentially cleans all drives
+			// up front (matching parallel mode) before any drive is written.
+			keepOriginal: sequential && process.platform === 'win32',
 		});
 	});
 	const { SourceType } = options;
@@ -121,7 +133,7 @@ async function write(options: WriteOptions) {
 		onFail,
 	};
 	try {
-		if (options.flashSequentially && dests.length > 1) {
+		if (sequential) {
 			return await writeSequentially({
 				...writeOptions,
 				makeSource,
@@ -166,11 +178,31 @@ async function writeSequentially({
 		devices: { failed: 0, successful: 0 },
 		errors: [],
 	};
-	for (const [index, destination] of destinations.entries()) {
+	const readyDestinations: BlockDevice[] = [];
+	if (process.platform === 'win32') {
+		for (const destination of destinations) {
+			emitLog(`Sequential flash: cleaning ${destination.device}`);
+			try {
+				await diskpartClean(destination.device);
+				readyDestinations.push(destination);
+			} catch (error: any) {
+				rest.onFail(destination, error);
+				const err = error as FlashError;
+				err.device = destination.device;
+				err.description = destination.description;
+				total.devices!.failed += 1;
+				total.errors.push(err);
+			}
+		}
+	} else {
+		readyDestinations.push(...destinations);
+	}
+	const successfulDests: BlockDevice[] = [];
+	for (const [index, destination] of readyDestinations.entries()) {
 		emitLog(
-			`Sequential flash: drive ${index + 1} of ${destinations.length} (${destination.device})`,
+			`Sequential flash: drive ${index + 1} of ${readyDestinations.length} (${destination.device})`,
 		);
-		const remaining = destinations.length - index - 1;
+		const remaining = readyDestinations.length - index - 1;
 		const failedBefore = total.devices!.failed;
 		try {
 			const result = await writeAndValidate({
@@ -189,6 +221,9 @@ async function writeSequentially({
 			total.devices!.successful += result.devices?.successful ?? 0;
 			total.errors.push(...result.errors);
 			total.sourceMetadata ??= result.sourceMetadata;
+			if ((result.devices?.successful ?? 0) > 0) {
+				successfulDests.push(destination);
+			}
 		} catch (error: any) {
 			rest.onFail(destination, error);
 			const err = error as FlashError;
@@ -196,6 +231,19 @@ async function writeSequentially({
 			err.description = destination.description;
 			total.devices!.failed += 1;
 			total.errors.push(err);
+		}
+	}
+	if (successfulDests.length > 0) {
+		await new Promise((resolve) => setTimeout(resolve, 2000));
+		const unmountDisk = getUnmountDisk();
+		for (const destination of successfulDests) {
+			try {
+				await unmountDisk(destination.device);
+			} catch (error: any) {
+				emitLog(
+					`Failed to unmount ${destination.device}: ${error?.message ?? error}`,
+				);
+			}
 		}
 	}
 	return total;
