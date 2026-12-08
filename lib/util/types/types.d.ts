@@ -30,6 +30,7 @@ interface WriteOptions {
 	decompressFirst: boolean;
 	// Write the drives one at a time instead of all at once
 	flashSequentially?: boolean;
+	validateWriteOnSuccess?: boolean;
 	SourceType: string;
 	httpRequest?: any;
 }

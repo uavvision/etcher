@@ -75,6 +75,7 @@ async function write(options: WriteOptions) {
 	emitLog(`Auto blockmapping: ${options.autoBlockmapping}`);
 	emitLog(`Decompress first: ${options.decompressFirst}`);
 	emitLog(`Flash sequentially: ${!!options.flashSequentially}`);
+	emitLog(`Validate write on success: ${options.validateWriteOnSuccess ?? true}`);
 	const dests = options.destinations.map((destination) => {
 		return new BlockDevice({
 			drive: destination,
@@ -114,7 +115,7 @@ async function write(options: WriteOptions) {
 		});
 	};
 	const writeOptions = {
-		verify: true,
+		verify: options.validateWriteOnSuccess ?? true,
 		autoBlockmapping: options.autoBlockmapping,
 		decompressFirst: options.decompressFirst,
 		onFail,
@@ -171,22 +172,31 @@ async function writeSequentially({
 		);
 		const remaining = destinations.length - index - 1;
 		const failedBefore = total.devices!.failed;
-		const result = await writeAndValidate({
-			...rest,
-			source: makeSource(),
-			destinations: [destination],
-			onProgress: (state: MultiDestinationProgress) =>
-				onProgress({
-					...state,
-					active: state.active + remaining,
-					failed: state.failed + failedBefore,
-				}),
-		});
-		total.bytesWritten! += result.bytesWritten ?? 0;
-		total.devices!.failed += result.devices?.failed ?? 0;
-		total.devices!.successful += result.devices?.successful ?? 0;
-		total.errors.push(...result.errors);
-		total.sourceMetadata ??= result.sourceMetadata;
+		try {
+			const result = await writeAndValidate({
+				...rest,
+				source: makeSource(),
+				destinations: [destination],
+				onProgress: (state: MultiDestinationProgress) =>
+					onProgress({
+						...state,
+						active: state.active + remaining,
+						failed: state.failed + failedBefore,
+					}),
+			});
+			total.bytesWritten! += result.bytesWritten ?? 0;
+			total.devices!.failed += result.devices?.failed ?? 0;
+			total.devices!.successful += result.devices?.successful ?? 0;
+			total.errors.push(...result.errors);
+			total.sourceMetadata ??= result.sourceMetadata;
+		} catch (error: any) {
+			rest.onFail(destination, error);
+			const err = error as FlashError;
+			err.device = destination.device;
+			err.description = destination.description;
+			total.devices!.failed += 1;
+			total.errors.push(err);
+		}
 	}
 	return total;
 }

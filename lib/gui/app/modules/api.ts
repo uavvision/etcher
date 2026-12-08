@@ -222,6 +222,11 @@ async function connectToChildProcess(
 				}
 			});
 
+			ws.on('close', () => {
+				stopHeartbeat();
+				messagesHandler.close?.();
+			});
+
 			// api to register more handlers with callbacks
 			const registerHandler = (event: string, handler: any) => {
 				messagesHandler[event] = handler;

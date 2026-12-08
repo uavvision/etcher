@@ -81,6 +81,7 @@ const DEFAULT_SETTINGS: _.Dictionary<any> = {
 	autoBlockmapping: true,
 	decompressFirst: true,
 	flashSequentially: false,
+	validateWriteOnSuccess: true,
 };
 
 const settings = _.cloneDeep(DEFAULT_SETTINGS);

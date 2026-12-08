@@ -105,12 +105,15 @@ const columns: Array<TableColumn<FlashError>> = [
 ];
 
 function getEffectiveSpeed(results: {
-	sourceMetadata: {
+	sourceMetadata?: {
 		size: number;
 		blockmappedSize?: number;
 	};
 	averageFlashingSpeed: number;
 }) {
+	if (!results?.sourceMetadata) {
+		return 0;
+	}
 	const flashedSize =
 		results.sourceMetadata.blockmappedSize ?? results.sourceMetadata.size;
 	const timeSpent = flashedSize / results.averageFlashingSpeed;

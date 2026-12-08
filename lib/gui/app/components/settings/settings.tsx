@@ -45,6 +45,10 @@ async function getSettingsList(): Promise<Setting[]> {
 			name: 'flashSequentially',
 			label: i18next.t('settings.flashSequentially'),
 		},
+		{
+			name: 'validateWriteOnSuccess',
+			label: i18next.t('settings.validateWriteOnSuccess'),
+		},
 	];
 	if (['appimage', 'nsis', 'dmg'].includes(packageType)) {
 		list.push({

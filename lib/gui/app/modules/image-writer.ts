@@ -43,8 +43,12 @@ async function performWrite(
 	drives: DrivelistDrive[],
 	onProgress: sdk.multiWrite.OnProgressFunction,
 ): Promise<{ cancelled?: boolean }> {
-	const { autoBlockmapping, decompressFirst, flashSequentially } =
-		await settings.getAll();
+	const {
+		autoBlockmapping,
+		decompressFirst,
+		flashSequentially,
+		validateWriteOnSuccess,
+	} = await settings.getAll();
 
 	// Spawn the child process with privileges and wait for the connection to be made
 	const { emit, registerHandler } = await spawnChildAndConnect({
@@ -56,14 +60,15 @@ async function performWrite(
 
 		const flashResults: FlashResults = {};
 
+		let finished = false;
+
 		const onFail = ({ device, error }: { device: any; error: any }) => {
 			console.log('fail event');
 			console.log(device);
 			console.log(error);
-			if (device.devicePath) {
+			if (device?.device) {
 				flashState.addFailedDeviceError({ device, error });
 			}
-			finish();
 		};
 
 		const onDone = (payload: any) => {
@@ -90,6 +95,10 @@ async function performWrite(
 		};
 
 		const finish = () => {
+			if (finished) {
+				return;
+			}
+			finished = true;
 			console.log('Flash results', flashResults);
 
 			// The flash wasn't cancelled and we didn't get a 'done' event
@@ -117,6 +126,7 @@ async function performWrite(
 		registerHandler('done', onDone);
 		registerHandler('abort', onAbort);
 		registerHandler('skip', onSkip);
+		registerHandler('close', finish);
 
 		cancelEmitter = (cancelStatus: string) => emit('cancel', cancelStatus);
 
@@ -128,6 +138,7 @@ async function performWrite(
 			autoBlockmapping,
 			decompressFirst,
 			flashSequentially,
+			validateWriteOnSuccess,
 		};
 		console.log('params', parameters);
 		emit('write', parameters);

@@ -141,6 +141,7 @@ const translation = {
 				'Trim unallocated space on raw images (in ext-type partitions)',
 			flashSequentially:
 				'Flash drives one at a time (e.g. several SD cards on one USB hub)',
+			validateWriteOnSuccess: 'Validate write on success',
 		},
 		menu: {
 			edit: 'Edit',
